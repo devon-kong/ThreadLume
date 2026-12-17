@@ -85,7 +85,7 @@ export function skinCss() {
     --peek-reader-radius: ${g.radius}px;
   }
   /* ---- focal post: floating reading card (flush variant: inset 0 → edge-to-edge) ---- */
-  html[data-peek-lad="on"] article[data-peek-lad-focal] {
+  html[data-peek-lad="on"] [data-testid="primaryColumn"] article[data-peek-lad-focal] {
     left: var(--peek-reader-inset) !important;
     top: var(--peek-reader-card-top) !important;
     bottom: var(--peek-reader-inset) !important;
@@ -101,7 +101,7 @@ export function skinCss() {
   /* ---- right conversation sheet: constant geometry (never animated — the
      virtualizer measures cells against these widths) + card background so the
      dimmed canvas shows through the gaps as visual separation ---- */
-  html[data-peek-lad="on"] [data-testid="cellInnerDiv"] {
+  html[data-peek-lad="on"] [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] {
     margin-left: calc(52vw + var(--peek-reader-column-gap)) !important;
     width: calc(48vw - var(--peek-reader-column-gap) - var(--peek-reader-inset)) !important;
     background: var(--peek-lad-bg, #ffffff);

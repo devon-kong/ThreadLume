@@ -556,77 +556,91 @@ export function createUsageSettings({
       root.append(
         el(document, "p", { role: "alert", text: error || t("记录保存失败") }),
       );
-    const tabs = el(document, "div", {
-      class: "pk-usage-tabs",
-      role: "tablist",
-      "aria-label": t("数据"),
-    });
-    for (const [name, label] of [
-      ["history", "调用记录"],
-      ["comparison", "模型对比"],
-    ]) {
-      const tab = identified(
-        button(document, t(label), () => {
-          view = name;
-          page = 1;
-          onChange();
-        }),
-        "pk-usage-" + name,
-      );
-      tab.setAttribute("role", "tab");
-      tab.setAttribute("aria-selected", String(view === name));
-      tabs.append(tab);
-    }
-    const dateInvalid =
-      filters.range === "custom" &&
-      filters.from &&
-      filters.to &&
-      filters.from > filters.to;
-    const numberInvalid =
-      ["min", "max"].some(
-        (key) =>
-          filters[key] !== "" &&
-          (!Number.isSafeInteger(Number(filters[key])) ||
-            Number(filters[key]) < 0),
-      ) ||
-      (filters.min !== "" &&
-        filters.max !== "" &&
-        Number(filters.min) > Number(filters.max));
-    const rows =
-      dateInvalid || numberInvalid ? [] : filterUsageRecords(records, filters);
-    root.append(filterPanel());
-    if (dateInvalid || numberInvalid)
-      root.append(
-        el(document, "p", {
-          role: "alert",
-          text: t(
-            dateInvalid
-              ? "开始日期应早于或等于结束日期。"
-              : "输入范围应为非负整数，最小值应小于或等于最大值。",
-          ),
-        }),
-      );
-    root.append(
-      summaryCards(rows),
-      tabs,
-      el(
-        document,
-        "section",
-        { id: "pk-usage-results", class: "pk-settings-card" },
-        view === "history" ? historyTable(rows) : comparisonTable(rows),
-      ),
-    );
-    if (!loaded && loading)
+    if (!loaded && loading) {
       root.append(
         el(document, "p", { role: "status", text: t("正在读取记录…") }),
       );
-    else if (!records.length)
+    } else if (!records.length) {
       root.append(
-        el(document, "p", {
-          class: "pk-ai-muted",
-          text: t("开启保存后，新任务会出现在这里。"),
-        }),
+        el(
+          document,
+          "section",
+          { id: "pk-usage-empty", class: "pk-settings-card pk-usage-empty" },
+          el(document, "strong", {
+            text: prefs.saveUsageHistory
+              ? t("尚无调用记录")
+              : t("调用记录未开启"),
+          }),
+          el(document, "p", {
+            class: "pk-ai-muted",
+            text: prefs.saveUsageHistory
+              ? t("已开启记录保存。完成新的 AI 生成或连接测试后，记录会显示在这里。")
+              : t("开启保存后，新任务会出现在这里。"),
+          }),
+        ),
       );
+    } else {
+      const tabs = el(document, "div", {
+        class: "pk-usage-tabs",
+        role: "tablist",
+        "aria-label": t("数据"),
+      });
+      for (const [name, label] of [
+        ["history", "调用记录"],
+        ["comparison", "模型对比"],
+      ]) {
+        const tab = identified(
+          button(document, t(label), () => {
+            view = name;
+            page = 1;
+            onChange();
+          }),
+          "pk-usage-" + name,
+        );
+        tab.setAttribute("role", "tab");
+        tab.setAttribute("aria-selected", String(view === name));
+        tabs.append(tab);
+      }
+      const dateInvalid =
+        filters.range === "custom" &&
+        filters.from &&
+        filters.to &&
+        filters.from > filters.to;
+      const numberInvalid =
+        ["min", "max"].some(
+          (key) =>
+            filters[key] !== "" &&
+            (!Number.isSafeInteger(Number(filters[key])) ||
+              Number(filters[key]) < 0),
+        ) ||
+        (filters.min !== "" &&
+          filters.max !== "" &&
+          Number(filters.min) > Number(filters.max));
+      const rows =
+        dateInvalid || numberInvalid ? [] : filterUsageRecords(records, filters);
+      root.append(filterPanel());
+      if (dateInvalid || numberInvalid)
+        root.append(
+          el(document, "p", {
+            role: "alert",
+            text: t(
+              dateInvalid
+                ? "开始日期应早于或等于结束日期。"
+                : "输入范围应为非负整数，最小值应小于或等于最大值。",
+            ),
+          }),
+        );
+      root.append(
+        summaryCards(rows),
+        tabs,
+        el(
+          document,
+          "section",
+          { id: "pk-usage-results", class: "pk-settings-card" },
+          view === "history" ? historyTable(rows) : comparisonTable(rows),
+        ),
+      );
+    }
     root.append(
       el(document, "p", {
         class: "pk-ai-muted",

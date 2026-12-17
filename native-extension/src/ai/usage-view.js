@@ -193,7 +193,16 @@ export function createUsageDisplay(document) {
           parts.push(t("用量可能不完整"));
       } else parts.push(t("暂无统计记录"));
       if (warning) parts.push(t("记录保存失败"));
-      root.textContent = parts.join(" · ");
+      const text = parts.join(" · ");
+      root.textContent = text;
+      root.title = text;
+      if (text) {
+        root.setAttribute("aria-label", text);
+        root.tabIndex = 0;
+      } else {
+        root.removeAttribute("aria-label");
+        root.removeAttribute("tabindex");
+      }
       root.hidden = parts.length === 0;
     },
     hide() {

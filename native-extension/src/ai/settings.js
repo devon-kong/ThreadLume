@@ -1,12 +1,12 @@
 import {createUsageSettings} from './usage-settings.js';
-import {t,setUILanguage,localizeUI} from '../i18n.js';
+import {t,setUILanguage,localizeUI,format} from '../i18n.js';
 import {send,errorText} from './client.js';
 import {DEFAULTS,normalizePreferences} from './preferences.js';
 import {el,button} from './dom.js';
 import {icon} from './icons.js';
 import {normalizeEndpoint,validateProviderConfig} from './custom-provider.js';
 import {providerPermissions} from './transport-policy.js';
-const d=document,root=d.getElementById('peek-settings');let prefs={...DEFAULTS},connection={state:'DISCONNECTED'},busy=false,notice='',undo=null,lastFailed=null,saveQueue=Promise.resolve(),saveRevision=0,pendingSaves=0,refreshRevision=0,confirmedPrefs={...DEFAULTS},providers={activeId:'doubao',services:[]},providerBusy=false,providerRevision=0,providerDialog=null;
+const d=document,root=d.getElementById('peek-settings');let prefs={...DEFAULTS},connection={state:'DISCONNECTED'},busy=false,notice='',undo=null,lastFailed=null,saveQueue=Promise.resolve(),saveRevision=0,pendingSaves=0,refreshRevision=0,confirmedPrefs={...DEFAULTS},providers={activeId:'doubao',services:[]},providerBusy=false,providerRevision=0,providerDialog=null,cacheCount=null,cacheClearing=false;
 const providerDrafts=new Map();
 let settingsPage='settings';
 const usageSettings=createUsageSettings({document:d,preferences:()=>prefs,onSave:save,onChange:render,send});
@@ -106,11 +106,12 @@ function openProviderDialog(service){
  const dialog=el(d,'dialog',{id:'pk-provider-dialog',class:'pk-provider-dialog','aria-labelledby':'pk-provider-title'}),form=el(d,'form',{id:'pk-provider-form',novalidate:true});providerDialog=dialog;
  const close=identified(button(d,'×',()=>dismiss()),'pk-provider-close');close.setAttribute('aria-label',t("关闭服务设置"));
  form.append(el(d,'header',{},el(d,'div',{},el(d,'h2',{id:'pk-provider-title',text:service?t("编辑 AI 服务"):t("添加 AI 服务")}),el(d,'p',{class:'pk-ai-muted',text:t("连接兼容 API，选择你习惯的模型。")})),close));
+ const fields=el(d,'div',{class:'pk-provider-fields'});
  const field=(name,label,type='text')=>{const input=el(d,'input',{id:'pk-provider-'+name,type,autocomplete:'off',...(name==='key'?{'data-lpignore':'true'}:{})});input.value=draft[name];const wrap=el(d,'label',{class:'pk-provider-field',for:input.id},el(d,'span',{text:label}),input);return {input,wrap};};
  const name=field('name',t("服务名称")),url=field('baseURL',t("API 地址（Base URL）"),'url'),model=field('model',t("模型名称")),key=field('key',t("API Key"),'password');
  name.input.maxLength=80;model.input.maxLength=200;url.input.maxLength=2048;key.input.setAttribute('autocomplete','new-password');key.input.placeholder=t("输入 API Key");
  const endpoint=el(d,'small',{id:'pk-provider-endpoint',class:'pk-ai-muted'}),protocol=el(d,'div',{class:'pk-provider-field'},el(d,'span',{text:t("调用方式")}),el(d,'p',{class:'pk-provider-protocol',text:t("Chat Completions · OpenAI 兼容")}));
- form.append(name.wrap,url.wrap,endpoint,el(d,'div',{class:'pk-provider-columns'},protocol,model.wrap));
+ fields.append(name.wrap,url.wrap,endpoint,el(d,'div',{class:'pk-provider-columns'},protocol,model.wrap));
  // The saved key is prefilled into the masked input; the inline eye only
  // toggles its visibility, and edits overwrite the stored key on save.
  const keyEye=identified(button(d,'',()=>setKeyVisible(!keyVisible),'pk-provider-key-eye'),'pk-provider-key-eye');
@@ -124,25 +125,35 @@ function openProviderDialog(service){
   if(typeof secret!=='string'||!secret||key.input.value||!dialog.open)return;
   key.input.value=secret;
  }).catch(()=>{});
- form.append(key.wrap);
- const context=field('contextTokens',t("上下文长度（tokens）"),'number');context.input.min='4096';context.input.max='2000000';context.input.step='1';context.input.required=true;
- form.append(context.wrap,el(d,'small',{class:'pk-ai-muted',text:t("每次请求的总预算，包含提示词、输入和输出；本地估算并保留 20% 余量。长内容最多分 8 段后整合，会增加请求和费用。请勿超过服务商提供的实际上下文长度。")}));
+ fields.append(key.wrap);
  const remember=el(d,'input',{id:'pk-provider-rememberKey',type:'checkbox'});remember.checked=draft.rememberKey;
- form.append(el(d,'label',{class:'pk-provider-remember',for:remember.id},remember,el(d,'span',{text:t("记住在此设备")})),el(d,'small',{class:'pk-ai-muted',text:t("保存在浏览器本地存储，并非系统钥匙串加密。关闭后，Key 只在本次浏览器会话内保存。")}),el(d,'p',{class:'pk-ai-muted',text:t("保存时会请求访问此 API 域名，并发送一条最小测试请求，不发送当前文章。连接成功后，当前字幕或正文仅发送至你选择的服务。")}));
- const stream=el(d,'input',{id:'pk-provider-stream',type:'checkbox'});stream.checked=draft.stream===true;form.append(el(d,'label',{class:'pk-provider-remember',for:stream.id},stream,el(d,'span',{text:t("渐进显示摘要与脑图（流式）")})),el(d,'small',{class:'pk-ai-muted',text:t("更早开始阅读；保存时验证服务的流式兼容性。失败不自动重发，关闭后恢复完整结果方式。")}));
- const error=el(d,'p',{id:'pk-provider-error',class:'pk-provider-error',role:'alert'}),cancel=identified(button(d,t("取消"),()=>dismiss()),'pk-provider-cancel'),submit=el(d,'button',{id:'pk-provider-submit',type:'submit',class:'pk-provider-primary',text:t("保存、检测并启用")});form.append(error,el(d,'footer',{},cancel,submit));dialog.append(form);d.body.append(dialog);
+ fields.append(el(d,'label',{class:'pk-provider-remember',for:remember.id},remember,el(d,'span',{text:t("记住在此设备")})),el(d,'small',{class:'pk-ai-muted',text:t("保存在浏览器本地存储，并非系统钥匙串加密。关闭后，Key 只在本次浏览器会话内保存。")}),el(d,'p',{class:'pk-ai-muted pk-provider-privacy',text:t("保存时会请求访问此 API 域名，并发送一条最小测试请求，不发送当前文章。连接成功后，当前字幕或正文仅发送至你选择的服务。")}));
+ const context=field('contextTokens',t("上下文长度（tokens）"),'number');context.input.min='4096';context.input.max='2000000';context.input.step='1';context.input.required=true;
+ const stream=el(d,'input',{id:'pk-provider-stream',type:'checkbox'});stream.checked=draft.stream===true;
+ const advanced=el(d,'details',{id:'pk-provider-advanced',class:'pk-provider-advanced'},el(d,'summary',{text:t("高级选项（上下文与流式）")}),context.wrap,el(d,'small',{class:'pk-ai-muted',text:t("每次请求的总预算，包含提示词、输入和输出；本地估算并保留 20% 余量。长内容最多分 8 段后整合，会增加请求和费用。请勿超过服务商提供的实际上下文长度。")}),el(d,'label',{class:'pk-provider-remember',for:stream.id},stream,el(d,'span',{text:t("渐进显示摘要与脑图（流式）")})),el(d,'small',{class:'pk-ai-muted',text:t("更早开始阅读；保存时验证服务的流式兼容性。失败不自动重发，关闭后恢复完整结果方式。")}));
+ fields.append(advanced);
+ const error=el(d,'p',{id:'pk-provider-error',class:'pk-provider-error',role:'alert'}),cancel=identified(button(d,t("取消"),()=>dismiss()),'pk-provider-cancel'),submit=el(d,'button',{id:'pk-provider-submit',type:'submit',class:'pk-provider-primary',text:t("保存、检测并启用")});
+ const bottom=el(d,'div',{class:'pk-provider-bottom'},error,el(d,'footer',{},cancel,submit));
+ form.append(fields,bottom);dialog.append(form);d.body.append(dialog);
+ const allInputs=[name.input,url.input,model.input,key.input,context.input];
+ const clearInvalid=()=>{for(const input of allInputs)input.removeAttribute('aria-invalid');};
  const capture=()=>{const value={name:name.input.value,baseURL:url.input.value,model:model.input.value,contextTokens:context.input.value,key:key.input.value,rememberKey:remember.checked,stream:stream.checked};providerDrafts.set(draftId,value);return value;};
- const preview=()=>{capture();try{endpoint.textContent=t("请求地址：")+normalizeEndpoint(url.input.value).endpoint+(providerPermissions(url.input.value).permissions?t("。此服务使用兼容网络规则，仅在该准确 API 地址移除 Origin 请求头。"):'');}catch{endpoint.textContent=url.input.value?t("仅支持 HTTPS Base URL，不含账号、查询参数或片段。"):t("填写服务商提供的 Base URL；请求路径会自动规范化。");}};
+ const preview=()=>{clearInvalid();capture();try{endpoint.textContent=t("请求地址：")+normalizeEndpoint(url.input.value).endpoint+(providerPermissions(url.input.value).permissions?t("。此服务使用兼容网络规则，仅在该准确 API 地址移除 Origin 请求头。"):'');}catch{endpoint.textContent=url.input.value?t("仅支持 HTTPS Base URL，不含账号、查询参数或片段。"):t("填写服务商提供的 Base URL；请求路径会自动规范化。");}};
  form.addEventListener('input',preview);form.addEventListener('change',capture);preview();
  let checking=false,revision=0;
  const setChecking=value=>{checking=value;for(const node of form.querySelectorAll('input,button[type=submit]'))node.disabled=value;submit.textContent=value?t("正在检测…"):t("保存、检测并启用");cancel.textContent=value?t("取消检测"):t("取消");};
  function dismiss(){capture();if(checking)recordSetup(setupOperation,'cancel','cancelled');setupOperation=null;++revision;if(checking)send('cancelProviderCheck').catch(()=>{});dialog.close();}
- const keydown=event=>{if(!dialog.open)return;if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();dismiss();}else if(event.key==='Tab'){const nodes=[...dialog.querySelectorAll('button,input')].filter(n=>!n.disabled),first=nodes[0],last=nodes.at(-1);if(event.shiftKey&&d.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&d.activeElement===last){event.preventDefault();first.focus();}}};
+ const keydown=event=>{if(!dialog.open)return;if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();dismiss();}else if(event.key==='Tab'){const nodes=[...dialog.querySelectorAll('button,input,summary')].filter(n=>!n.disabled&&(!n.closest('details:not([open])')||n.tagName==='SUMMARY')),first=nodes[0],last=nodes.at(-1);if(!nodes.length)return;if(event.shiftKey&&d.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&d.activeElement===last){event.preventDefault();first.focus();}}};
  window.addEventListener('keydown',keydown,true);dialog.addEventListener('cancel',e=>{e.preventDefault();dismiss();});dialog.addEventListener('close',()=>{window.removeEventListener('keydown',keydown,true);dialog.remove();providerDialog=null;if(prior?.isConnected)prior.focus({preventScroll:true});},{once:true});
  form.addEventListener('submit',async event=>{
-  event.preventDefault();if(checking)return;const value=capture();let config,normalized;
+  event.preventDefault();if(checking)return;clearInvalid();const value=capture();let config,normalized;
   try{config=validateProviderConfig({...(service?{id:service.id}:{}),name:value.name,protocol:'chat-completions',baseURL:value.baseURL,model:value.model,contextTokens:Number(value.contextTokens),rememberKey:value.rememberKey,stream:value.stream});normalized=normalizeEndpoint(value.baseURL);if(!value.key&&!service?.hasKey)throw Error('CUSTOM_KEY_REQUIRED');}
-  catch(e){error.textContent=errorText(e.code||e.message);return;}
+  catch(e){
+   const code=e.code||e.message;
+   error.textContent=errorText(code);
+   const target=code==='CUSTOM_INVALID_URL'?url.input:code==='CUSTOM_KEY_REQUIRED'?key.input:code==='CUSTOM_INVALID_CONTEXT'?(advanced.open=true,context.input):(!value.name.trim()?name.input:(!value.model.trim()||/\s/.test(value.model.trim()))?model.input:name.input);
+   target.setAttribute('aria-invalid','true');target.focus();return;
+  }
   const token=++revision;setChecking(true);const operationId=beginSetup();error.textContent='';
   // This call must remain before the first await, within the submit gesture.
   try{const permission=requestProviderPermission(config.baseURL,operationId);const granted=await permission;if(token!==revision)return;if(!granted)throw Error('CUSTOM_PERMISSION_REQUIRED');const list=await sendProvider('saveProvider',{config,operationId,...(value.key?{key:value.key}:{})});if(token!==revision)return;acceptProviderList(list);providerDrafts.delete(draftId);key.input.value='';checking=false;notice=t("连接成功，已启用服务");dialog.close();render();refreshCommittedStatus();}
@@ -174,6 +185,13 @@ function patchChildren(parent,template){
  }
  while(parent.childNodes.length>index)parent.lastChild.remove();
 }
+async function clearResultCache(){
+ if(cacheClearing||!window.confirm(t("确定清除全部本地 AI 结果缓存？这不会删除调用记录、服务配置或 API Key。")))return;
+ cacheClearing=true;notice='';render();
+ try{const stats=await send('clearCache');cacheCount=typeof stats?.count==='number'?stats.count:0;notice=t("已清除 AI 结果缓存");}
+ catch(e){notice=errorText(e.message);}
+ finally{cacheClearing=false;render();}
+}
 function diagnosticsPanel(){
  const diagnostics=el(d,'details',{id:'pk-diagnostics',class:'pk-settings-diagnostics'},el(d,'summary',{id:'pk-diagnostics-toggle',text:t("验收信息（不保活）")}),el(d,'pre',{text:JSON.stringify({version:chrome.runtime.getManifest().version,state:connection.state,diagnostics:connection.diagnostics},null,2)}));diagnostics.append(el(d,'p',{text:t('连接诊断仅记录阶段与耗时，最多保留 200 条、24 小时，不包含密钥或正文。')}),
   identified(button(d,t('读取连接诊断'),readSetupHistory),'pk-setup-read'),
@@ -195,7 +213,9 @@ function render(){
  const intelligence=el(d,'section',{id:'pk-intelligence',class:'pk-settings-card'},el(d,'h2',{text:t("智能阅读")}),toggle('summary',t("摘要"),t("优先生成当前视图，普通短帖不生成")),toggle('timeline',t("视频时间轴"),prefs.summary?t("在 摘要 下方展示章节"):t("开启 摘要 后可使用"),!prefs.summary),toggle('mindmap',t("思维导图"),t("选择脑图视图时生成，已有结果直接显示")));
  const defaultRow=el(d,'div',{class:'pk-settings-row pk-settings-divider'},el(d,'strong',{text:t("视频优先展示")}));
  if(prefs.summary&&prefs.mindmap)defaultRow.append(segmented('defaultView',[['summary',t("摘要")],['mindmap',t("思维导图")]]));else defaultRow.append(el(d,'small',{text:prefs.summary?t("摘要 · 唯一已开启视图"):prefs.mindmap?t("思维导图 · 唯一已开启视图"):t("全部关闭 · 不生成 AI 内容")}));
- intelligence.append(defaultRow);view.append(intelligence);
+ const clearCacheButton=identified(button(d,t("清除 AI 结果缓存"),clearResultCache),'pk-cache-clear');clearCacheButton.disabled=cacheClearing;
+ const cacheRow=el(d,'div',{id:'pk-cache-row',class:'pk-settings-row pk-settings-divider'},el(d,'span',{},el(d,'strong',{text:t("AI 结果缓存")}),el(d,'small',{text:t("已完成的摘要与脑图结果在本地缓存 7 天。清除缓存不会删除调用记录、AI 服务配置或 API Key。")+(typeof cacheCount==='number'?' · '+format("当前缓存 {count} 项",{count:cacheCount}):'')})),clearCacheButton);
+ intelligence.append(defaultRow,cacheRow);view.append(intelligence);
  view.append(el(d,'section',{id:'pk-appearance',class:'pk-settings-card'},el(d,'div',{class:'pk-settings-row'},el(d,'span',{},el(d,'strong',{text:t("外观")}),el(d,'small',{text:t("跟随 X，或使用独立主题")})),segmented('theme',[['system',t("跟随 X")],['light',t("浅色")],['dark',t("深色")]]))));
  const reset=button(d,t("恢复默认"),()=>{undo={...prefs};save({...DEFAULTS});});
  reset.id='pk-reset';
@@ -211,6 +231,6 @@ function render(){
   target?.focus({preventScroll:true});
  }
 }
-async function refresh(){if(busy||providerBusy||providerDialog||pendingSaves)return;const revision=++refreshRevision;try{const [saved,state,list]=await Promise.all([send('preferences'),send('status'),send('providers').catch(()=>null)]);if(revision!==refreshRevision||busy||providerBusy||providerDialog)return;settingsLoaded=true;connection=state;if(list?.services)providers=list;if(!pendingSaves){prefs=saved;confirmedPrefs={...saved};}applyTheme();render();}catch(e){if(revision!==refreshRevision||busy)return;notice=errorText(e.message);if(settingsLoaded)render();else renderPending();}}
+async function refresh(){if(busy||providerBusy||providerDialog||pendingSaves)return;const revision=++refreshRevision;try{const [saved,state,list,cache]=await Promise.all([send('preferences'),send('status'),send('providers').catch(()=>null),send('getCacheStats').catch(()=>null)]);if(revision!==refreshRevision||busy||providerBusy||providerDialog)return;settingsLoaded=true;connection=state;if(list?.services)providers=list;if(typeof cache?.count==='number')cacheCount=cache.count;if(!pendingSaves){prefs=saved;confirmedPrefs={...saved};}applyTheme();render();}catch(e){if(revision!==refreshRevision||busy)return;notice=errorText(e.message);if(settingsLoaded)render();else renderPending();}}
 window.addEventListener('focus',refresh);matchMedia('(prefers-color-scheme: dark)').addEventListener('change',applyTheme);
 renderPending();refresh();

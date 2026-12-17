@@ -12,7 +12,7 @@ export function validateParams(params){
 export function allowedSender(sender,id,action){
  if(sender?.id!==id)return false;
  const settings=sender.url===`chrome-extension://${id}/settings.html`;
- if(['getUsageHistory','clearUsageHistory','recordSetupDiagnostic','getSetupDiagnostics','clearSetupDiagnostics','status','preferences','savePreferences','connect','capture','disconnect','cancelCheck','check','openSetup','providers','saveProvider','activateProvider','cancelProviderCheck','revealProviderKey'].includes(action)&&settings)return true;
+ if(['getUsageHistory','clearUsageHistory','getCacheStats','clearCache','recordSetupDiagnostic','getSetupDiagnostics','clearSetupDiagnostics','status','preferences','savePreferences','connect','capture','disconnect','cancelCheck','check','openSetup','providers','saveProvider','activateProvider','cancelProviderCheck','revealProviderKey'].includes(action)&&settings)return true;
  if(!['status','preferences','setOutputLanguage','generate','cached','cancel','displayed','openSettings'].includes(action)||!Number.isInteger(sender.tab?.id)||sender.frameId!==0)return false;
  try{const u=new URL(sender.url);return u.protocol==='https:'&&['x.com','twitter.com'].includes(u.hostname);}catch{return false;}
 }
@@ -26,10 +26,11 @@ const outputCharacters=result=>{
  return count;
 };
 export class AIService {
- constructor({storage,request,providers,requestCustom,onUsageChange=()=>{}}){this.usageHistory=createUsageHistory({storage:storage.local,onChange:onUsageChange});this.runtimeUsage=new Map();this.connectionKey='aiConnection';this.contextKey='aiContext';this.blockKey='aiBlock';this.storage=storage;this.request=request;this.providers=providers;this.requestCustom=requestCustom;this.metrics=createMetrics({onChange:rows=>this.saveMetrics(rows)});this.jobs=new Map();this.cancelledOwners=new Map();this.resources=new Map();this.tail=Promise.resolve();this.epoch=0;this.context=null;this.connection={enabled:false,partition:''};this.cache={};this.error=null;this.errorRevision=0;this.preferenceRevision=0;this.preferencePending=0;this.modeRevision={summary:0,mindmap:0};}
+ constructor({storage,request,providers,requestCustom,onUsageChange=()=>{}}){this.usageHistory=createUsageHistory({storage:storage.local,onChange:onUsageChange});this.runtimeUsage=new Map();this.connectionKey='aiConnection';this.contextKey='aiContext';this.blockKey='aiBlock';this.storage=storage;this.request=request;this.providers=providers;this.requestCustom=requestCustom;this.metrics=createMetrics({onChange:rows=>this.saveMetrics(rows)});this.jobs=new Map();this.cancelledOwners=new Map();this.resources=new Map();this.tail=Promise.resolve();this.epoch=0;this.cacheEpoch=0;this.cacheWrite=Promise.resolve();this.context=null;this.connection={enabled:false,partition:''};this.cache={};this.error=null;this.errorRevision=0;this.preferenceRevision=0;this.preferencePending=0;this.modeRevision={summary:0,mindmap:0};}
  init(){return this.initialized??=(async()=>{
   await this.providers?.init();
-  const local=await this.storage.local.get([this.connectionKey,'aiDoubaoBridgeConnectionV1','aiProvidersV8','aiCache']);this.retiredDoubao=local.aiProvidersV8?.activeId==='doubao'||!!local.aiConnection||!!local.aiDoubaoBridgeConnectionV1;this.connection=local[this.connectionKey]||this.connection;this.cache=local.aiCache||{};
+  const local=await this.storage.local.get([this.connectionKey,'aiDoubaoBridgeConnectionV1','aiProvidersV8','aiCache']);this.retiredDoubao=local.aiProvidersV8?.activeId==='doubao'||!!local.aiConnection||!!local.aiDoubaoBridgeConnectionV1;this.connection=local[this.connectionKey]||this.connection;this.cache=local.aiCache&&typeof local.aiCache==='object'&&!Array.isArray(local.aiCache)?local.aiCache:{};
+  await this.pruneExpiredCache();
   await this.usageHistory.init();
   const session=await this.storage.session.get([this.contextKey,this.blockKey,'aiPerformanceV12']);this.hasSavedMetrics=Array.isArray(session.aiPerformanceV12)&&session.aiPerformanceV12.length>0;this.metrics.restore(session.aiPerformanceV12);
   // A legacy request dependency is supplied only by compatibility tests. The
@@ -127,7 +128,35 @@ export class AIService {
  async invalidateContext(){await this.init();this.pendingConnection?.abort.abort();this.clearJobs();this.epoch++;this.context=null;this.error='CONTEXT_CHANGED';this.errorRevision++;this.resources.clear();this.connection={enabled:this.connection.enabled,partition:crypto.randomUUID()};await this.writeBlock(null);await this.writeContext(null);await this.writeConnection();}
  async disconnect(){await this.init();this.pendingConnection?.abort.abort();this.clearJobs();this.epoch++;this.context=null;this.error=null;this.errorRevision++;this.resources.clear();this.connection.enabled=false;await this.writeBlock(null);await this.writeContext(null);await this.writeConnection();return this.status();}
  key(input,mode,outputLanguage='zh-CN'){validateLanguage(outputLanguage);const provider=this.providers?.active(),partition=provider?`${provider.id}:${provider.version}:${provider.model}:${PROMPT_VERSION}${provider.binding&&(provider.binding.policyId!=='standard'||provider.binding.policyVersion!==1)?':'+provider.binding.policyId+':'+provider.binding.policyVersion:''}`:this.connection.partition;return `${partition}:${RESULT_VERSION}:${outputLanguage}:${md5(JSON.stringify([input.kind,input.url,input.title,input.text,input.duration||0,input.cues||null]))}:${mode}`;}
- async cached(raw,mode,outputLanguage='zh-CN'){validateLanguage(outputLanguage);const epoch=this.epoch;await this.init();if(epoch!==this.epoch)throw aborted();const input=validateInput(raw);if((input.kind==='article'&&!['article','mindmap'].includes(mode))||(input.kind==='video'&&!['summary','mindmap'].includes(mode)))fail('INVALID_MODE');const provider=this.providers?.active();if(!provider&&!this.request)fail(this.retiredDoubao?'DOUBAO_UNAVAILABLE':'AI_NOT_CONFIGURED');if(provider){const state=this.providers.bindingState(provider)!=='ready'?this.providers.bindingState(provider):(this.providers.bindings?.state()||'ready');if(state!=='ready')fail(state);}const key=this.key(input,mode,outputLanguage),entry=this.cache[key];return entry&&Date.now()-entry.at<TTL?this.statisticsFor(entry.result,key):null;}
+ async pruneExpiredCache(now=Date.now()){
+  const epoch=this.cacheEpoch,kept={};let changed=false;
+  for(const [k,v] of Object.entries(this.cache||{})){
+   if(v&&typeof v.at==='number'&&now-v.at<TTL)kept[k]=v;
+   else changed=true;
+  }
+  if(!changed)return;
+  this.cache=kept;
+  const write=(this.cacheWrite||Promise.resolve()).catch(()=>{}).then(async()=>{
+   if(epoch!==this.cacheEpoch)return;
+   await this.storage.local.set({aiCache:this.cache});
+  }).catch(()=>{});
+  this.cacheWrite=write;
+  await write;
+ }
+ async cacheStats(){await this.init();await this.pruneExpiredCache();return {count:Object.keys(this.cache).length};}
+ async clearCache(epoch=++this.cacheEpoch){
+  await this.init();
+  if(epoch!==this.cacheEpoch)return {count:Object.keys(this.cache).length};
+  this.cache={};
+  const write=(this.cacheWrite||Promise.resolve()).catch(()=>{}).then(async()=>{
+   if(epoch!==this.cacheEpoch)return;
+   await this.storage.local.set({aiCache:{}});
+  });
+  this.cacheWrite=write;
+  await write;
+  return {count:0};
+ }
+ async cached(raw,mode,outputLanguage='zh-CN'){validateLanguage(outputLanguage);const epoch=this.epoch;await this.init();if(epoch!==this.epoch)throw aborted();const input=validateInput(raw);if((input.kind==='article'&&!['article','mindmap'].includes(mode))||(input.kind==='video'&&!['summary','mindmap'].includes(mode)))fail('INVALID_MODE');const provider=this.providers?.active();if(!provider&&!this.request)fail(this.retiredDoubao?'DOUBAO_UNAVAILABLE':'AI_NOT_CONFIGURED');if(provider){const state=this.providers.bindingState(provider)!=='ready'?this.providers.bindingState(provider):(this.providers.bindings?.state()||'ready');if(state!=='ready')fail(state);}const key=this.key(input,mode,outputLanguage),entry=this.cache[key];if(!entry)return null;if(typeof entry.at!=='number'||Date.now()-entry.at>=TTL){await this.pruneExpiredCache();return null;}return this.statisticsFor(entry.result,key);}
  cancel(owner){
   const snapshots=[];this.cancelledOwners.set(owner,Date.now());
   for(const [id,at] of this.cancelledOwners)if(Date.now()-at>300000)this.cancelledOwners.delete(id);
@@ -170,16 +199,17 @@ export class AIService {
   try{const result=await this.cached(raw,mode,outputLanguage);trace.cache(result?'hit':'miss');if(result)trace.output(outputCharacters(result));trace.finish('success');return result;}
   catch(e){trace.finish('error');throw e;}
  }
- async generate(owner,raw,mode,{requestId=crypto.randomUUID(),contentMs,onProgress=()=>{},outputLanguage='zh-CN'}={}){
+ async generate(owner,raw,mode,{requestId=crypto.randomUUID(),contentMs,onProgress=()=>{},outputLanguage='zh-CN',cacheEpoch=this.cacheEpoch}={}){
   validateLanguage(outputLanguage);
+  const requestCacheEpoch=Number.isSafeInteger(cacheEpoch)?cacheEpoch:this.cacheEpoch;
   const epoch=this.epoch,flag=mode==='mindmap'?'mindmap':'summary',modeRevision=this.modeRevision[flag];
   await this.init();if(epoch!==this.epoch||modeRevision!==this.modeRevision[flag]||this.cancelledOwners.has(owner))throw aborted();
   const trace=this.metrics.start(owner,requestId,{kind:raw?.kind==='video'?'video':'article',mode:['article','summary','mindmap'].includes(mode)?mode:'unknown',provider:this.providers?.active()?'custom':'doubao',providerId:this.providers?.active()?.id||'doubao',configVersion:this.providers?.active()?.version,contentMs,inputCharacters:typeof raw?.text==='string'?raw.text.length:undefined});
   trace.mark('admitted');
-  try{const result=await this.generateMeasured(owner,raw,mode,trace,onProgress,outputLanguage);trace.output(outputCharacters(result));trace.finish('success');return result;}
+  try{const result=await this.generateMeasured(owner,raw,mode,trace,onProgress,outputLanguage,requestCacheEpoch);trace.output(outputCharacters(result));trace.finish('success');return result;}
   catch(e){trace.finish(e.name==='AbortError'||e.code==='CANCELLED'?'cancelled':'error');throw e;}
  }
- async generateMeasured(owner,raw,mode,trace,onProgress,outputLanguage){
+ async generateMeasured(owner,raw,mode,trace,onProgress,outputLanguage,requestCacheEpoch=this.cacheEpoch){
   const requestEpoch=this.epoch,flag=mode==='mindmap'?'mindmap':'summary',modeRevision=this.modeRevision[flag];const ownerCheck=()=>{if(this.cancelledOwners.has(owner)||requestEpoch!==this.epoch||modeRevision!==this.modeRevision[flag])throw aborted();};ownerCheck();
   await this.init();ownerCheck();const input=validateInput(raw);
   if((input.kind==='article'&&!['article','mindmap'].includes(mode))||(input.kind==='video'&&!['summary','mindmap'].includes(mode)))fail('INVALID_MODE');
@@ -191,7 +221,7 @@ export class AIService {
   trace.mark('queued');
   if(job)trace.cache('shared');
   if(!job){
-   job={id:crypto.randomUUID(),mode,abort:new AbortController(),owners:new Set(),rejects:new Map(),observers:new Set(),recordingEpoch:this.usageHistory.ticket()};const epoch=this.epoch,context=this.context,provider=this.providers?.active(),binding=this.providers?.bindings?.current(),identity=this.activeIdentity();
+   job={id:crypto.randomUUID(),mode,abort:new AbortController(),owners:new Set(),rejects:new Map(),observers:new Set(),recordingEpoch:this.usageHistory.ticket(),cacheEpoch:requestCacheEpoch};const epoch=this.epoch,context=this.context,provider=this.providers?.active(),binding=this.providers?.bindings?.current(),identity=this.activeIdentity();
    const notify=event=>{
     if(job.abort.signal.aborted||epoch!==this.epoch||identity!==this.activeIdentity())return;
     for(const o of job.observers)if(job.owners.has(o.owner)){
@@ -218,14 +248,30 @@ export class AIService {
     }
     emit({stage:'parsed'});const result={...parsed,mode,outputLanguage,resultVersion:RESULT_VERSION,createdAt:Date.now(),providerId:provider?.id||'doubao',providerName:provider?.name||'豆包',...(job.meter.saved?{usageId:job.id}:{})};
     if(!this.usageHistory.current(job.recordingEpoch))delete result.usageId;
-    const entries=Object.entries({...this.cache,[key]:{at:Date.now(),result}}).filter(([,v])=>Date.now()-v.at<TTL).sort(([,a],[,b])=>b.at-a.at);
-    const candidate={};let bytes=0;for(const [k,v] of entries){const size=new TextEncoder().encode(JSON.stringify([k,v])).length;if(Object.keys(candidate).length>=30||bytes+size>4*1024*1024)continue;candidate[k]=v;bytes+=size;}
-    emit({stage:'cacheStart'});try{await this.storage.local.set({aiCache:candidate});
-     // storage.set itself cannot be cancelled. If ownership changed while it
-     // was pending, restore the last accepted cache before releasing the tail.
-     if(isStale()){await this.storage.local.set({aiCache:this.cache});check();}
-     check();this.cache=candidate;emit({stage:'cacheSaved'});
-    }catch(e){check();result.cacheWarning=true;}
+    if(job.cacheEpoch===this.cacheEpoch&&!isStale()){
+     emit({stage:'cacheStart'});
+     try{
+      const write=(this.cacheWrite||Promise.resolve()).catch(()=>{}).then(async()=>{
+       if(isStale()||job.cacheEpoch!==this.cacheEpoch)return false;
+       const now=Date.now();
+       const entries=Object.entries({...this.cache,[key]:{at:now,result}}).filter(([,v])=>v&&typeof v.at==='number'&&now-v.at<TTL).sort(([,a],[,b])=>b.at-a.at);
+       const candidate={};let bytes=0;for(const [k,v] of entries){const size=new TextEncoder().encode(JSON.stringify([k,v])).length;if(Object.keys(candidate).length>=30||bytes+size>4*1024*1024)continue;candidate[k]=v;bytes+=size;}
+       await this.storage.local.set({aiCache:candidate});
+       // storage.set itself cannot be cancelled. If ownership or cacheEpoch
+       // changed while it was pending, restore the last accepted cache before releasing.
+       if(isStale()||job.cacheEpoch!==this.cacheEpoch){
+        await this.storage.local.set({aiCache:this.cache});
+        return false;
+       }
+       this.cache=candidate;
+       return true;
+      });
+      this.cacheWrite=write.catch(()=>{});
+      const saved=await write;
+      check();
+      if(saved)emit({stage:'cacheSaved'});
+     }catch(e){check();result.cacheWarning=true;}
+    }
     check();job.meter.finish('success');
     const statistics=job.meter.snapshot();
     if(!job.meter.saved&&!prefs.saveUsageHistory){this.runtimeUsage.set(key,statistics);while(this.runtimeUsage.size>30)this.runtimeUsage.delete(this.runtimeUsage.keys().next().value);}

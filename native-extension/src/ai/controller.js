@@ -9,7 +9,10 @@ import {send} from './client.js';
 import {modesFor,normalizePreferences} from './preferences.js';
 import {button} from './dom.js';
 import {readTheme} from '../theme-adapter.js';
-let current=null,scheduled=false,lastPrefs=null,syncRevision=0;
+import {isPhotoOverlayPath, isOverlayNode} from '../constants.js';
+import {isRouteKeepingFocus} from '../focal-extractor.js';
+let current=null,scheduled=false,lastPrefs=null,syncRevision=0,stoppedSession=null,collapsedSession=null;
+const isCardCollapsed=s=>!!s?.card?.root.classList.contains('pk-ai-collapsed');
 export function initAIReader(){
  if(!globalThis.chrome?.runtime?.id)return;
  attachCommentScrollbar(document);
@@ -51,7 +54,10 @@ function stop(){
  document.querySelectorAll('[data-peek-feishu]').forEach(n=>n.remove());document.getElementById('peek-ai-card')?.remove();document.documentElement.removeAttribute('data-peek-ai-card');document.documentElement.style.removeProperty('--peek-ai-space');
 }
 async function sync(refresh=false){
- const root=document.documentElement,focusId=location.pathname.match(/^\/[^/]+\/status\/(\d+)/)?.[1];
+ const root=document.documentElement,rawFocusId=location.pathname.match(/^\/[^/]+\/status\/(\d+)/)?.[1]||null;
+ const focusId=isPhotoOverlayPath()?(current?.focusId&&isRouteKeepingFocus(current.focusId)?current.focusId:null):rawFocusId;
+ if(!focusId||(stoppedSession&&stoppedSession.focusId!==focusId))stoppedSession=null;
+ if(!focusId||(collapsedSession&&collapsedSession.focusId!==focusId))collapsedSession=null;
  if(root.getAttribute('data-peek-lad')!=='on'||root.getAttribute('data-peek-lad-state')!=='active'||innerWidth<980||!focusId){++syncRevision;stop();return;}
  const bar=document.getElementById('peek-reader-topbar');
  if(bar&&!bar.querySelector('[data-peek-ai-settings]')){const b=button(document,'⚙',()=>send('openSettings').catch(()=>{}),'pk-tb-btn');b.setAttribute('aria-label',t('设置'));b.setAttribute('data-peek-ai-settings','');bar.insertBefore(b,bar.querySelector('.pk-tb-native'));}
@@ -59,7 +65,7 @@ async function sync(refresh=false){
  const revision=++syncRevision;
  let prefs,connection;try{[prefs,connection]=await Promise.all([send('preferences'),send('status',{xTheme:readTheme()})]);}catch{return;}
  connection=connection||{};
- if(revision!==syncRevision||location.pathname.match(/\/status\/(\d+)/)?.[1]!==focusId||root.getAttribute('data-peek-lad')!=='on'||root.getAttribute('data-peek-lad-state')!=='active'||innerWidth<980)return;
+ if(revision!==syncRevision||!isRouteKeepingFocus(focusId)||root.getAttribute('data-peek-lad')!=='on'||root.getAttribute('data-peek-lad-state')!=='active'||innerWidth<980)return;
  if(current?.focusId===focusId&&current.connectionId===connection.connectionId){
   // A tab focus is a state read, not consent to retry a failed model call.
   // A new connection partition below still automatically resumes generation.
@@ -67,10 +73,13 @@ async function sync(refresh=false){
    endConnectionWait(current);}
   updateCurrentPreferences(prefs);return;
  }
- const outputLanguage=current?.focusId===focusId?current.outputLanguage:(prefs.outputLanguage||'en');stop();lastPrefs=prefs;applyTheme(prefs);if(!prefs.summary&&!prefs.mindmap)return;
- const s={focusId,prefs,outputLanguage,runs:new Map(),cacheReads:new Map(),progress:new Map(),displayJobs:new Map(),stopped:false,connectionRevision:0,connectionState:connection.state,connectionId:connection.connectionId,instance:crypto.randomUUID(),abort:new AbortController(),card:null,input:null,observer:null,extracting:false,hydrationEnded:false,sourceStamp:null};current=s;
+ if(stoppedSession&&stoppedSession.connectionId!==connection.connectionId)stoppedSession=null;
+ if(collapsedSession&&collapsedSession.connectionId!==connection.connectionId)collapsedSession=null;
+ const restoredStopped=!!(stoppedSession&&stoppedSession.focusId===focusId&&stoppedSession.connectionId===connection.connectionId);
+ const outputLanguage=current?.focusId===focusId?current.outputLanguage:(restoredStopped?stoppedSession.outputLanguage:(prefs.outputLanguage||'en'));stop();lastPrefs=prefs;applyTheme(prefs);if(!prefs.summary&&!prefs.mindmap)return;
+ const s={focusId,prefs,outputLanguage,runs:new Map(),cacheReads:new Map(),progress:new Map(),displayJobs:new Map(),deferredModes:new Set(),stopped:restoredStopped,connectionRevision:0,connectionState:connection.state,connectionId:connection.connectionId,instance:crypto.randomUUID(),abort:new AbortController(),card:null,input:null,observer:null,extracting:false,hydrationEnded:false,sourceStamp:null};current=s;
  const stampOf=source=>!source?null:source.kind==='video'?JSON.stringify([source.kind,source.title,source.video.currentSrc]):source.text;
- const valid=()=>current===s&&!s.abort.signal.aborted&&location.pathname.match(/\/status\/(\d+)/)?.[1]===focusId&&root.getAttribute('data-peek-lad')==='on'&&root.getAttribute('data-peek-lad-state')==='active'&&innerWidth>=980;s.valid=valid;
+ const valid=()=>current===s&&!s.abort.signal.aborted&&isRouteKeepingFocus(focusId)&&root.getAttribute('data-peek-lad')==='on'&&root.getAttribute('data-peek-lad-state')==='active'&&innerWidth>=980;s.valid=valid;
  async function attempt(){
   if(!valid()||s.extracting)return;
   const source=inspectFocal(document,focusId);s.observedArticle=source?.article||focalArticle(document,focusId);if(!source)return;
@@ -83,15 +92,18 @@ async function sync(refresh=false){
    const modes=modesFor(input,s.prefs);if(!modes.length)return;
    if(s.card){s.card.destroy();send('cancel',{instance:s.instance}).catch(()=>{});}
    s.instance=crypto.randomUUID();
-   s.input=input;s.sourceStamp=stamp;s.cacheReads=new Map();s.progress.clear();s.displayJobs.clear();s.stopped=false;s.contentMs=performance.now()-contentStarted;
-   s.card=createCard({document,input,preferences:s.prefs,providerName:connection.providerName||'',onRetry:mode=>{s.stopped=false;generate(s,mode);},onSelect:mode=>generate(s,mode,true),onPresentationChange:()=>presentationChanged(s),onStop:()=>stopGeneration(s),onSettings:()=>send('openSettings').catch(()=>{}),onLanguage:value=>changeLanguage(s,value),onRender:(renderMs,mode)=>{const job=s.progress.get(mode);if(job)send('displayed',{instance:s.instance,requestId:job.id,renderMs}).catch(()=>{});}});
+   const keepStopped=!!(s.stopped||(stoppedSession&&stoppedSession.focusId===focusId&&stoppedSession.connectionId===s.connectionId&&(!stoppedSession.sourceStamp||stoppedSession.sourceStamp===stamp)));
+   s.input=input;s.sourceStamp=stamp;s.cacheReads=new Map();s.progress.clear();s.displayJobs.clear();s.deferredModes.clear();s.stopped=keepStopped;s.contentMs=performance.now()-contentStarted;
+   s.card=createCard({document,input,preferences:s.prefs,providerName:connection.providerName||'',initialCollapsed:!!(collapsedSession&&collapsedSession.focusId===focusId&&collapsedSession.connectionId===s.connectionId),onRetry:mode=>{s.stopped=false;s.deferredModes.delete(mode);if(stoppedSession?.focusId===s.focusId)stoppedSession=null;generate(s,mode);},onSelect:mode=>generate(s,mode,true),onPresentationChange:()=>{collapsedSession=s.card?.snapshot().manualCollapsed?{focusId:s.focusId,connectionId:s.connectionId}:null;presentationChanged(s);},onStop:()=>stopGeneration(s),onSettings:()=>send('openSettings').catch(()=>{}),onLanguage:value=>changeLanguage(s,value),onRender:(renderMs,mode)=>{const job=s.progress.get(mode);if(job)send('displayed',{instance:s.instance,requestId:job.id,renderMs}).catch(()=>{});}});
    s.card.resetLanguage(s.outputLanguage);s.card.root.dataset.kind=input.kind;s.card.root.dataset.focusId=focusId;
    if(input.cues){s.card.root.dataset.cueCount=input.cues.length;s.card.root.dataset.firstCue=input.cues[0].start;s.card.root.dataset.lastCue=input.cues.at(-1).end;s.card.root.dataset.completion=input.completion;}
    if(s.connectionRevision>0&&s.connectionState!=='ready')endConnectionWait(s);
    document.body.append(s.card.root);root.setAttribute('data-peek-ai-card','on');applyTheme(prefs);
+   if(s.connectionState==='AI_NOT_CONFIGURED'){s.card.set(s.card.snapshot().view,'error','AI_NOT_CONFIGURED');return;}
+   if(s.stopped)s.card.stop();
    // Cache reads are independent of the serial model queue.
    for(const mode of modes)readCached(s,mode);
-   generate(s,s.card.snapshot().view,true);
+   if(!s.stopped)generate(s,s.card.snapshot().view,true);
   }catch{/* cancellation and unavailable input leave native reading intact */}
   finally{s.extracting=false;s.pendingStamp=null;if(s.rerun){s.rerun=false;attempt();}}
  }
@@ -117,7 +129,7 @@ function updateCurrentPreferences(prefs){
  if((!prefs.summary&&!prefs.mindmap)||(s.input&&!after.length)){stop();return;}
  for(const mode of before)if(!after.includes(mode)){s.runs.set(mode,(s.runs.get(mode)||0)+1);s.cacheReads.delete(mode);s.progress.delete(mode);for(const [id,job] of s.displayJobs)if(job.mode===mode)s.displayJobs.delete(id);}
  s.card?.updatePreferences(prefs);
- if(outputChanged){if(s.card)changeLanguage(s,prefs.outputLanguage,false);else s.outputLanguage=prefs.outputLanguage;}
+ if(outputChanged&&!s.card&&!s.input&&!s.stopped)s.outputLanguage=prefs.outputLanguage;
  for(const mode of after)if(!before.includes(mode))readCached(s,mode);
  if(s.card&&!before.includes(s.card.snapshot().view))generate(s,s.card.snapshot().view,true);
 }
@@ -130,6 +142,7 @@ function invalidateConnectionReads(s){s.connectionRevision++;s.cacheReads.clear(
 function relevantMutation(records,article,focusId){
  if(!article?.isConnected)return true;
  for(const record of records){
+  if(isOverlayNode(record.target))continue;
   if(record.target===article||article.contains(record.target))return true;
   for(const node of [...record.addedNodes,...record.removedNodes]){
    if(node===article||node.contains?.(article))return true;
@@ -142,7 +155,7 @@ function relevantMutation(records,article,focusId){
 }
 function stopGeneration(s){
  if(!s.valid()||s.stopped)return;
- s.stopped=true;const old=s.instance,card=s.card,modes=new Set(s.progress.keys());s.instance=crypto.randomUUID();const stoppedInstance=s.instance;
+ s.stopped=true;s.deferredModes.clear();stoppedSession={focusId:s.focusId,connectionId:s.connectionId,outputLanguage:s.outputLanguage,sourceStamp:s.sourceStamp};const old=s.instance,card=s.card,modes=new Set(s.progress.keys());s.instance=crypto.randomUUID();const stoppedInstance=s.instance;
  s.progress.clear();s.displayJobs.clear();s.cacheReads.clear();for(const mode of s.runs.keys())s.runs.set(mode,s.runs.get(mode)+1);
  s.card.stop();
  send('cancel',{instance:old}).then(snapshots=>{
@@ -152,10 +165,10 @@ function stopGeneration(s){
 }
 function changeLanguage(s,value,persist=true){
  if(!s.valid()||!['zh-CN','en'].includes(value)||value===s.outputLanguage)return;
- if(persist)send('setOutputLanguage',{outputLanguage:value}).catch(()=>{});
+ if(persist){if(stoppedSession?.focusId===s.focusId)stoppedSession=null;send('setOutputLanguage',{outputLanguage:value}).catch(()=>{});}
  const old=s.instance;s.instance=crypto.randomUUID();s.outputLanguage=value;s.stopped=false;
  s.card.resetLanguage(value);
- s.cacheReads.clear();s.progress.clear();s.displayJobs.clear();for(const mode of s.runs.keys())s.runs.set(mode,s.runs.get(mode)+1);
+ s.cacheReads.clear();s.progress.clear();s.displayJobs.clear();s.deferredModes.clear();for(const mode of s.runs.keys())s.runs.set(mode,s.runs.get(mode)+1);
  send('cancel',{instance:old}).catch(()=>{});
  for(const mode of modesFor(s.input,s.prefs))readCached(s,mode);
  generate(s,s.card.snapshot().view,true);
@@ -174,6 +187,14 @@ function presentationChanged(s){
   if(!presentationVisible(s,job.mode)){
    if(!job.visibilityInterrupted){job.visibilityInterrupted=true;send('displayed',{instance:job.instance,requestId:job.id,visibilityInterrupted:true}).catch(()=>{});}
   }else if(job.complete||job.text||job.previewReadable)recordVisible(s,job.mode,job,job.complete===true,job.text);
+ }
+ if(!isCardCollapsed(s)&&!s.stopped&&s.deferredModes.size){
+  const view=s.card.snapshot().view;
+  if(s.deferredModes.has(view)){
+   s.deferredModes.delete(view);
+   const state=s.card.snapshot().states[view];
+   if(!['queued','loading','streaming','success','error'].includes(state))generate(s,view,true);
+  }
  }
 }
 function recordVisible(s,mode,job,complete,text=''){
@@ -207,9 +228,12 @@ function readCached(s,mode){
 }
 async function generate(s,mode,automatic=false){
  if(!s.valid()||!s.card||!modesFor(s.input,s.prefs).includes(mode)||automatic&&s.stopped)return;
+ if(automatic&&isCardCollapsed(s)){s.deferredModes.add(mode);return;}
  const cachedCard=s.card,cachedInput=s.input,instance=s.instance,connectionRevision=s.connectionRevision;await readCached(s,mode);
  if(!s.valid()||s.card!==cachedCard||s.input!==cachedInput||s.instance!==instance||s.connectionRevision!==connectionRevision||!modesFor(s.input,s.prefs).includes(mode))return;
  const state=s.card.snapshot().states[mode];if(['queued','loading','streaming'].includes(state)||automatic&&(['success','error'].includes(state)||s.stopped))return;
+ if(automatic&&isCardCollapsed(s)){s.deferredModes.add(mode);return;}
+ s.deferredModes.delete(mode);
  const run=(s.runs.get(mode)||0)+1;s.runs.set(mode,run);
  const card=s.card;card.set(mode,'queued');const job=displayJob(s,mode);s.progress.set(mode,job);
  const active=()=>s.valid()&&s.instance===instance&&s.card===card&&s.connectionRevision===connectionRevision&&s.runs.get(mode)===run&&modesFor(s.input,s.prefs).includes(mode);

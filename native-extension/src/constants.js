@@ -26,5 +26,12 @@ export function sameSiteX(url) {
   } catch { return false; }
 }
 
-export const statusIdFromPath = () => (location.pathname.match(/\/status\/(\d+)/) || [])[1] || null;
-export const isDetailPath = () => Boolean(statusIdFromPath());
+export const statusIdFromPath = (pathname = location.pathname) => (String(pathname || "").match(/\/status\/(\d+)/) || [])[1] || null;
+export const isDetailPath = (pathname = location.pathname) => Boolean(statusIdFromPath(pathname));
+export const PHOTO_OVERLAY_RE = /^\/[^/]+\/status\/(\d+)\/photo\/\d+(?:\/|$)/;
+export const isPhotoOverlayPath = (pathname = location.pathname) => PHOTO_OVERLAY_RE.test(String(pathname || ""));
+export const isOverlayNode = (node) => Boolean(
+  node?.closest?.('#layers, [role="dialog"], [aria-modal="true"], [data-testid="swipe-to-dismiss"]')
+);
+export const primaryColumnRoot = (doc = document) =>
+  doc?.querySelector?.('main [data-testid="primaryColumn"], [data-testid="primaryColumn"]') || doc;

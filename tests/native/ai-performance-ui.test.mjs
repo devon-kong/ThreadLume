@@ -83,7 +83,7 @@ test('card repairs: full outline copy, settings-only recovery, stable retry focu
   card.set('mindmap','success',{text:'overview',tree:[{text:'root',children:[{text:'leaf',children:[]}]}]});d.getElementById('pk-ai-tab-mindmap').click();
   [...d.querySelectorAll('button')].find(n=>n.textContent==='复制大纲').click();await wait(0);assert.equal(copied,'- root\n  - leaf');
   assert.equal(d.body.textContent.includes('当前可用字幕'),false);
-  const fold=[...d.querySelectorAll('button')].find(n=>n.textContent==='收起 AI 辅助');assert.equal(fold.getAttribute('aria-expanded'),'true');fold.click();assert.equal(fold.getAttribute('aria-expanded'),'false');
+  const fold=[...d.querySelectorAll('button')].find(n=>n.textContent==='收起 AI 辅助');assert.equal(fold.getAttribute('aria-expanded'),'true');fold.click();assert.equal(fold.getAttribute('aria-expanded'),'false');fold.click();assert.equal(fold.getAttribute('aria-expanded'),'true');
   card.set('summary','error','CUSTOM_AUTH');d.getElementById('pk-ai-tab-summary').click();
   assert.ok(d.getElementById('pk-ai-view-summary').textContent.includes('编辑服务'));assert.equal(d.getElementById('pk-ai-view-summary').textContent.includes('重试摘要'),false);
   card.set('summary','error','CUSTOM_NETWORK');const retry=[...d.querySelectorAll('button')].find(n=>n.textContent==='重试摘要');retry.focus();retry.click();assert.equal(d.activeElement.id,'pk-ai-tab-summary');

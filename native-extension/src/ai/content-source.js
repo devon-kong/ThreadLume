@@ -1,4 +1,5 @@
 import {readArticleText} from './article-text.js';
+import {isPhotoOverlayPath, isOverlayNode, primaryColumnRoot} from '../constants.js';
 // Standard native DOM / TextTrack only. No network or alternate player.
 const abortError = () => new DOMException('Cancelled', 'AbortError');
 const textOf = n => (n?.innerText ?? n?.textContent ?? '').trim();
@@ -33,7 +34,30 @@ export function collectCaptions(video,{signal,timeoutMs=8000,settleMs=500,isCurr
       if(changed&&!userChanged&&selected?.mode==='hidden')selected.mode='disabled';
       if(error)reject(error);else resolve(value);
     };
-    const snapshot=()=>Array.from(selected?.cues||[]).map(c=>({start:c.startTime,end:c.endTime,text:cueText(c,video)})).filter(c=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>=c.start&&c.text.trim());
+    const parsedCache=new WeakMap();
+    const parsedText=c=>{
+      if(c&&typeof c==='object'&&typeof c.text==='string'){
+        const cached=parsedCache.get(c);
+        if(cached&&cached.raw===c.text)return cached.text;
+        const text=cueText(c,video);
+        parsedCache.set(c,{raw:c.text,text});
+        return text;
+      }
+      return cueText(c,video);
+    };
+    const sameCues=(a,b)=>!!a&&!!b&&a.length===b.length&&a.every((c,i)=>c.start===b[i].start&&c.end===b[i].end&&c.text===b[i].text);
+    let lastCues=null;
+    const snapshot=()=>{
+      const raw=selected?.cues,result=[];
+      if(!raw||!raw.length)return result;
+      for(let i=0;i<raw.length;i++){
+        const c=raw[i],start=c.startTime,end=c.endTime;
+        if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<start)continue;
+        const text=parsedText(c);
+        if(text.trim())result.push({start,end,text});
+      }
+      return result;
+    };
     const check=()=>{
       if(done)return;
       if(!isCurrent()||!video.isConnected)return finish(null,abortError());
@@ -53,8 +77,8 @@ export function collectCaptions(video,{signal,timeoutMs=8000,settleMs=500,isCurr
         listen(selected,'cuechange',check);
       }
       const cues=snapshot();if(!cues.length||!Number.isFinite(video.duration)||video.duration<=0)return;
-      const sig=JSON.stringify(cues);
-      if(sig===signature)return;signature=sig;clearTimeout(stableTimer);
+      if(sameCues(cues,lastCues))return;
+      lastCues=cues;clearTimeout(stableTimer);
       const element=Array.from(video.querySelectorAll?.('track')||[]).find(e=>e.track===selected);
       // readyState 2 is the native all-file load signal. Tracks created by X
       // without a track element expose a snapshot only; never label that as a
@@ -62,7 +86,7 @@ export function collectCaptions(video,{signal,timeoutMs=8000,settleMs=500,isCurr
       // the sample's full expected cues independently.
       stableTimer=setTimeout(()=>{
         if(!isCurrent()||!video.isConnected)return finish(null,abortError());
-        const latest=snapshot();if(JSON.stringify(latest)!==signature){signature='';check();return;}
+        const latest=snapshot();if(!sameCues(latest,lastCues)){lastCues=null;check();return;}
         finish({cues:latest,language:selected.language||'',duration:video.duration,completion:element?.readyState===2?'native-loaded':'available-cues-snapshot'});
       },element?.readyState===2?0:settleMs);
     };
@@ -86,11 +110,14 @@ export function collectCaptions(video,{signal,timeoutMs=8000,settleMs=500,isCurr
   });
 }
 export function focalArticle(document,focusId) {
-  if(!new RegExp(`/status/${focusId}(?:/|$)`).test(document.location.pathname))return null;
-  const cells=Array.from(document.querySelectorAll('[data-testid="cellInnerDiv"]'));
-  const matches=cells.filter(cell=>Array.from(cell.querySelectorAll('a[href] time')).some(time=>{
+  const path=document.location.pathname;
+  if(!new RegExp(`/status/${focusId}(?:/|$)`).test(path)&&!isPhotoOverlayPath(path))return null;
+  const isMatch=cell=>!isOverlayNode(cell)&&Array.from(cell.querySelectorAll('a[href] time')).some(time=>{
     const a=time.closest('a');return !a.closest('div[role="link"]')&&new RegExp(`/status/${focusId}(?:$|[?#/])`).test(a.getAttribute('href')||'');
-  }));
+  });
+  const primary=primaryColumnRoot(document);
+  let matches=Array.from(primary.querySelectorAll('[data-testid="cellInnerDiv"]')).filter(isMatch);
+  if(!matches.length&&primary!==document)matches=Array.from(document.querySelectorAll('[data-testid="cellInnerDiv"]')).filter(isMatch);
   if(matches.length!==1)return null;
   return matches[0].querySelector('article[data-testid="tweet"], article');
 }

@@ -60,6 +60,7 @@ import { releasePreservingScroll, cancelScrollRelease, leftContentPoint, validAn
 import { beginNativeHeightLease } from "./native-height-lease.js";
 import { trackReaderInteraction } from "./reader-interaction.js";
 import { requestListReturnRestore } from "../anchor-restore.js";
+import { startPhotoOverlayWatch, stopPhotoOverlayWatch } from "./photo-overlay.js";
 
 /* eslint-disable no-undef */ // __PEEK_LAYOUT_ADAPTER__ is an esbuild define
 export const adapterEnabled = () => __PEEK_LAYOUT_ADAPTER__ === true;
@@ -80,9 +81,9 @@ const LAYOUT_CSS = `
      what keeps the fixed focal pane clean (z-order beats the pane otherwise) */
   html[${HTML_ATTR}="on"] header[role="banner"] { display: none !important; }
   html[${HTML_ATTR}="on"] [data-testid="primaryColumn"] { width: 100vw !important; max-width: 100vw !important; }
-  html[${HTML_ATTR}="on"] [data-testid="cellInnerDiv"] { margin-left: 52vw !important; width: 48vw !important; }
-  html[${HTML_ATTR}="on"] [data-testid="cellInnerDiv"]:has(article[data-peek-lad-focal]) { transform: none !important; }
-  html[${HTML_ATTR}="on"] article[data-peek-lad-focal] {
+  html[${HTML_ATTR}="on"] [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] { margin-left: 52vw !important; width: 48vw !important; }
+  html[${HTML_ATTR}="on"] [data-testid="primaryColumn"] [data-testid="cellInnerDiv"]:has(article[data-peek-lad-focal]) { transform: none !important; }
+  html[${HTML_ATTR}="on"] [data-testid="primaryColumn"] article[data-peek-lad-focal] {
     position: fixed !important;
     left: 0 !important;
     top: var(--peek-lad-top, 54px) !important;
@@ -94,6 +95,34 @@ const LAYOUT_CSS = `
     z-index: 59 !important;
     background: var(--peek-lad-bg, #ffffff) !important;
     border-right: 1px solid var(--peek-lad-border, #eff3f4) !important;
+  }
+  /* Native X photo lightbox sits above the split reader with its own dark backdrop;
+     when the attached post sidebar is reliably identified, take it out of flex
+     flow without display:none (preventing virtual-list unmount/remount flicker)
+     so the image stage expands stably across the available viewport. */
+  html[${HTML_ATTR}="on"]:has([data-testid="swipe-to-dismiss"]) #layers {
+    z-index: 100 !important;
+  }
+  html[${HTML_ATTR}="on"]:has([data-testid="swipe-to-dismiss"]) [data-peek-photo-sidebar="hidden"] {
+    position: absolute !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    height: 100% !important;
+    max-height: 100vh !important;
+    overflow: hidden !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+  html[${HTML_ATTR}="on"]:has([data-testid="swipe-to-dismiss"]) [data-peek-photo-stage="expanded"] {
+    flex: 1 1 100% !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+  html[${HTML_ATTR}="on"]:has([data-testid="swipe-to-dismiss"]) [data-peek-photo-sidebar-toggle="hidden"],
+  html[${HTML_ATTR}="on"]:has([data-testid="swipe-to-dismiss"]) #layers div:has(> [data-peek-photo-sidebar-toggle="hidden"]:only-child) {
+    display: none !important;
+    pointer-events: none !important;
   }
 }`;
 
@@ -401,10 +430,12 @@ function mountLayout() {
   watchTheme();
   mountSkin(); // M2-B2-B: visual layer — best-effort, the split works without it
   readerInteraction = trackReaderInteraction(document);
+  startPhotoOverlayWatch(document);
 }
 
 function removeLayout() {
   cancelPendingLeftExit();
+  stopPhotoOverlayWatch();
   readerInteraction?.stop();
   readerInteraction = null;
   removeSkinChrome();

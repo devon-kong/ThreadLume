@@ -19,6 +19,7 @@ export function createSourceSearch(input,document){
  const clear=()=>win.CSS?.highlights?.delete(highlight);
  return {
   valid,
+  clear,
   find(query){clear();matches=[];
    // X may replace spans without changing the loaded source. A new user query
    // may remap identical text, but old ranges never survive that replacement.

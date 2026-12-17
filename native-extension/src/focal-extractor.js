@@ -4,7 +4,7 @@
 // Every helper is pure DOM reading: no fetch/XHR, no webpack probing, no
 // credential capture, no writes.
 
-import { statusIdFromPath, sleep } from "./constants.js";
+import { statusIdFromPath, isPhotoOverlayPath, isOverlayNode, primaryColumnRoot, sleep } from "./constants.js";
 
 export function parseCount(text) {
   const m = String(text ?? "").trim().match(/^([\d.,]+)\s*([KMkM])?$/);
@@ -25,14 +25,33 @@ export function countOf(root, name) {
   return { value, active, known: Boolean(node) };
 }
 
-export function focalCellByStatusId(focalId) {
+export function focalCellByStatusId(focalId, doc = document) {
+  if (!focalId) return undefined;
   // The matching timestamp link must NOT sit inside a quote card
-  // (div[role="link"]): a timeline cell that merely QUOTES the focal post
-  // would otherwise match and feed the pane the quoter's content. The
-  // post's own cell (timeline or detail) nests its time link directly.
-  return [...document.querySelectorAll('[data-testid="cellInnerDiv"]')]
-    .find((cell) => [...cell.querySelectorAll(`a[href*="/status/${focalId}"]`)]
-      .some((a) => a.querySelector("time") && !a.closest('div[role="link"]')));
+  // (div[role="link"]), nor inside #layers / modal overlays (e.g. X's native
+  // photo lightbox sidebar renders its own cellInnerDiv + article).
+  const matches = (cell) => !isOverlayNode(cell) &&
+    [...cell.querySelectorAll(`a[href*="/status/${focalId}"]`)]
+      .some((a) => a.querySelector("time") && !a.closest('div[role="link"]'));
+  const primary = primaryColumnRoot(doc);
+  const inPrimary = [...primary.querySelectorAll('[data-testid="cellInnerDiv"]')].find(matches);
+  if (inPrimary || primary === doc) return inPrimary;
+  return [...doc.querySelectorAll('[data-testid="cellInnerDiv"]')].find(matches);
+}
+
+// Shared MAIN/ISOLATED focus-continuity guard: opening a photo from either the
+// focal post or a comment changes the URL to /<user>/status/<id>/photo/<n>
+// while X mounts the native lightbox in #layers and keeps the original focal
+// post in primaryColumn. Keep the active session alive while that focal cell
+// remains in primaryColumn; exit immediately if the URL moves to a non-photo
+// route or the underlying focal post disappears.
+export function isRouteKeepingFocus(focusId, pathname = location.pathname, doc = document) {
+  if (!focusId) return false;
+  if (statusIdFromPath(pathname) === focusId) return true;
+  if (isPhotoOverlayPath(pathname)) {
+    return Boolean(focalCellByStatusId(focusId, doc));
+  }
+  return false;
 }
 
 // Photo URLs inside `scope`, skipping any img contained in one of the

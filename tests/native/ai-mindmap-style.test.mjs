@@ -34,10 +34,11 @@ test('tall parent labels reserve vertical room without overlapping neighboring r
 test('expanded reader can show another level without changing inline collapse state',()=>{
  const inline=fixture(),full=fixture({expandedDepth:2});try{inline.map.update(tree);full.map.update(tree);assert.equal(inline.node('0.0').getAttribute('aria-expanded'),'false');assert.equal(full.node('0.0').getAttribute('aria-expanded'),'true');assert.ok(full.node('0.0.0'));}finally{inline.close();full.close();}
 });
-test('fit includes every root of a tall map instead of clipping at a minimum scale',()=>{
+test('fit preserves readable minimum scale and frames root instead of shrinking to unreadable size',()=>{
  const f=fixture({expandedDepth:2});try{
   f.map.update(Array.from({length:2},(_,i)=>({text:'Root '+i,children:Array.from({length:10},(_,j)=>({text:'Detail '+j,children:[]}))})));f.map.fit();
-  const c=f.map.snapshot(),layer=f.map.root.querySelector('.pk-ai-map-layer');assert.ok(c.y+parseFloat(layer.style.height)*c.scale<=376);assert.ok(c.y>=24);
+  const c=f.map.snapshot(),root=f.node('0'),rootCenter=c.y+(parseFloat(root.style.top)+parseFloat(root.style.height)/2)*c.scale;
+  assert.ok(c.scale>=0.65);assert.ok(rootCenter>=0&&rootCenter<=400);
  }finally{f.close();}
 });
 

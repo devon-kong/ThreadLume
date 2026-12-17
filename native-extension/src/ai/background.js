@@ -49,7 +49,7 @@ async function checkProvider(operation,config){
 // Full document navigation does not reliably run content-script cleanup.
 const tabRequests=new Map();
 function sameFocus(source,target){
- try{const a=new URL(source),b=new URL(target),id=a.pathname.match(/^\/[^/]+\/status\/(\d+)/)?.[1];return !!id&&a.origin===b.origin&&id===b.pathname.match(/^\/[^/]+\/status\/(\d+)/)?.[1];}catch{return false;}
+ try{const a=new URL(source),b=new URL(target),id=a.pathname.match(/^\/[^/]+\/status\/(\d+)/)?.[1];if(!id||a.origin!==b.origin)return false;if(id===b.pathname.match(/^\/[^/]+\/status\/(\d+)/)?.[1])return true;return /^\/[^/]+\/status\/\d+\/photo\/\d+(?:\/|$)/.test(b.pathname);}catch{return false;}
 }
 function cancelTabRequests(tabId,nextUrl){
  for(const record of tabRequests.get(tabId)||[])if(!nextUrl||!sameFocus(record.url,nextUrl))service.cancel(record.owner);
@@ -114,7 +114,8 @@ chrome.runtime.onMessage.addListener((m,sender,respond)=>{
   }
  };
  const release=()=>{progressClosed=true;clearTimeout(progressTimer);latestProgress=null;if(!record)return;const pending=tabRequests.get(sender.tab.id);pending?.delete(record);if(!pending?.size)tabRequests.delete(sender.tab.id);};
- const admission=bindingRevision,checkAdmission=providerAdmission,operationStarted=performance.now();
+ const admission=bindingRevision,checkAdmission=providerAdmission,requestCacheEpoch=service.cacheEpoch,operationStarted=performance.now();
+ const clearCacheEpoch=m.action==='clearCache'&&Object.keys(m).every(key=>['ns','action'].includes(key))?++service.cacheEpoch:null;
  const operationId=typeof m.operationId==='string'&&/^[\w-]{1,100}$/.test(m.operationId)?m.operationId:crypto.randomUUID();
  const setupTrace=['saveProvider','activateProvider'].includes(m.action)?setupDiagnostics.trace(m.action==='saveProvider'?'save':'activate',operationId):null;
  const setupStage=stage=>{
@@ -147,6 +148,10 @@ chrome.runtime.onMessage.addListener((m,sender,respond)=>{
    case 'getUsageHistory':case 'clearUsageHistory':{
     if(Object.keys(m).some(key=>!['ns','action'].includes(key)))fail('INVALID_MESSAGE');
     return m.action==='clearUsageHistory'?service.clearUsageHistory():service.usageSnapshot();
+   }
+   case 'getCacheStats':case 'clearCache':{
+    if(Object.keys(m).some(key=>!['ns','action'].includes(key)))fail('INVALID_MESSAGE');
+    return m.action==='clearCache'?service.clearCache(clearCacheEpoch):service.cacheStats();
    }
    case 'status':if(sender.tab&&['light','dark'].includes(m.xTheme))await chrome.storage.session.set({aiXTheme:m.xTheme});return status();
    case 'preferences':return service.preferences();
@@ -184,7 +189,7 @@ chrome.runtime.onMessage.addListener((m,sender,respond)=>{
     if(typeof m.connectionId!=='string'||m.connectionId!==service.activeIdentity())fail('CONNECTION_CHANGED');
     if(m.requestId!==undefined&&(typeof m.requestId!=='string'||!/^[\w-]{1,100}$/.test(m.requestId)))fail('INVALID_MESSAGE');
     if(m.contentMs!==undefined&&(typeof m.contentMs!=='number'||!Number.isFinite(m.contentMs)||m.contentMs<0||m.contentMs>600000))fail('INVALID_MESSAGE');
-    return m.action==='cached'?service.cachedMeasured(owner,input,m.mode,{requestId:m.requestId,contentMs:m.contentMs,outputLanguage}):service.generate(owner,input,m.mode,{requestId:m.requestId,contentMs:m.contentMs,outputLanguage,onProgress:progress});
+    return m.action==='cached'?service.cachedMeasured(owner,input,m.mode,{requestId:m.requestId,contentMs:m.contentMs,outputLanguage}):service.generate(owner,input,m.mode,{requestId:m.requestId,contentMs:m.contentMs,outputLanguage,onProgress:progress,cacheEpoch:requestCacheEpoch});
    }
    default:fail('INVALID_MESSAGE');
   }

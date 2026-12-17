@@ -35,7 +35,7 @@ import {
   LAD_ARTICLE_SETTLE_MS, LAD_ARTICLE_GONE_MS,
 } from "./constants.js";
 import { statusIdFromPath } from "../constants.js";
-import { focalCellByStatusId } from "../focal-extractor.js";
+import { focalCellByStatusId, isRouteKeepingFocus } from "../focal-extractor.js";
 
 const FIBER_KEY_PREFIXES = ["__reactFiber", "__reactInternalInstance"];
 const SAMPLE_EVERY = 64; // perf sampling rate (S5): counters are free, timing is not
@@ -203,8 +203,8 @@ function makeWrapper() {
     try {
       // I7: only the managed instance
       if (this !== s.instance) { result = items; }
-      // I5: route/focus guard
-      else if (statusIdFromPath() !== s.focusUrlId) { result = items; }
+      // I5: route/focus guard (allows temporary photo overlay while focal cell remains)
+      else if (!isRouteKeepingFocus(s.focusUrlId)) { result = items; }
       else if (!Array.isArray(items)) { result = items; }
       else {
         const focusKey = s.focusItemKey;
@@ -424,8 +424,10 @@ function stopHealth() {
 export function healthTick() {
   const s = S;
   if (s.phase !== "active") return;
-  // route moved on: graceful stop (the controller usually got there first)
-  if (statusIdFromPath() !== s.focusUrlId) {
+  // route moved on: graceful stop (the controller usually got there first).
+  // Temporary photo overlays (/status/<id>/photo/<n>) keep the session alive
+  // as long as the original focal cell remains mounted in primaryColumn.
+  if (!isRouteKeepingFocus(s.focusUrlId)) {
     const r = doUninstall("route-moved");
     if (S.phase === "residue-locked") {
       // P1-A: the graceful exit could not restore the method — the controller

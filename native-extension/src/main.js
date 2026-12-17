@@ -16,7 +16,7 @@
 
 import { initAIReader } from "./ai/controller.js";
 
-import { NS, PANE_ID, statusIdFromPath, isDetailPath } from "./constants.js";
+import { NS, PANE_ID, statusIdFromPath, isDetailPath, isPhotoOverlayPath } from "./constants.js";
 import { initNavigationSession } from "./navigation-session.js";
 import { startRouteObservation, checkRoute, setInitialStatusId } from "./route-observer.js";
 import {
@@ -58,7 +58,7 @@ import {
   initLayoutAdapter(); // registers the MAIN-world message bridge
   initAIReader(); // async AI work starts after native layout activation
 
-  if (isDetailPath()) {
+  if (isDetailPath() && !isPhotoOverlayPath()) {
     setInitialStatusId(statusIdFromPath());
     buildReader();
   }

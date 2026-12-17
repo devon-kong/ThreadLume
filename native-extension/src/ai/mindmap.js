@@ -13,15 +13,52 @@ export function initialExpandedDepth(tree,budget=24){
  for(const depth of [2,1,0])if(count(tree,depth)<=budget)return depth;
  return 0;
 }
-export function createMindmap(document,{expandedDepth=1}={}){
+export function createMindmap(document,{expandedDepth=1,minScale=0.65}={}){
  const root=el(document,'div',{class:'pk-ai-map',tabindex:'0','aria-label':t("思维导图：双指滑动或拖动平移，捏合或 Ctrl 加滚轮缩放")}),layer=el(document,'div',{class:'pk-ai-map-layer'}),svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
  svg.setAttribute('aria-hidden','true');layer.append(svg);root.append(layer);
  const nodes=new Map(),edges=new Map(),expanded=new Map();let tree=[],camera={x:24,y:24,scale:1},drag=null,first=true,width=0,height=0,closed=false;
+ const visibleNodes=()=>{
+  const list=[];
+  for(const item of nodes.values()){
+   if(!item.node.hidden&&Number.isFinite(item.x)&&Number.isFinite(item.y)&&item.w>0&&item.h>0)list.push(item);
+  }
+  return list;
+ };
+ const clampCamera=()=>{
+  if(width<=0||height<=0)return;
+  const w=root.clientWidth||640,h=root.clientHeight||280,s=camera.scale;
+  const padX=Math.min(80,Math.max(32,w*0.2)),padY=Math.min(80,Math.max(32,h*0.25));
+  const minX=padX-width*s,maxX=w-padX;
+  const minY=padY-height*s,maxY=h-padY;
+  camera.x=minX<=maxX?Math.min(maxX,Math.max(minX,camera.x)):(w-width*s)/2;
+  camera.y=minY<=maxY?Math.min(maxY,Math.max(minY,camera.y)):(h-height*s)/2;
+  const items=visibleNodes();
+  if(!items.length)return;
+  let bestDx=0,bestDy=0,bestDist=Infinity;
+  for(const item of items){
+   const nw=item.w*s,nh=item.h*s;
+   const needX=Math.min(48,nw,w*0.4),needY=Math.min(28,nh,h*0.4);
+   const left=item.x*s+camera.x,right=left+nw,top=item.y*s+camera.y,bottom=top+nh;
+   const ovX=Math.min(right,w)-Math.max(left,0),ovY=Math.min(bottom,h)-Math.max(top,0);
+   if(ovX>=needX&&ovY>=needY)return;
+   const loX=needX-(item.x+item.w)*s,hiX=w-needX-item.x*s;
+   const loY=needY-(item.y+item.h)*s,hiY=h-needY-item.y*s;
+   const targetX=loX<=hiX?Math.min(hiX,Math.max(loX,camera.x)):(w-nw)/2-item.x*s;
+   const targetY=loY<=hiY?Math.min(hiY,Math.max(loY,camera.y)):(h-nh)/2-item.y*s;
+   const dx=targetX-camera.x,dy=targetY-camera.y,dist=dx*dx+dy*dy;
+   if(dist<bestDist){bestDist=dist;bestDx=dx;bestDy=dy;}
+  }
+  if(Number.isFinite(bestDist)){camera.x+=bestDx;camera.y+=bestDy;}
+ };
  const apply=()=>{layer.style.transform=`translate(${camera.x}px,${camera.y}px) scale(${camera.scale})`;};
  const fit=()=>{
   first=false;const w=root.clientWidth||640,h=root.clientHeight||280;
-  const scale=Math.max(.01,Math.min(1,(w-48)/Math.max(1,width),(h-48)/Math.max(1,height)));
-  camera={x:Math.max(24,(w-width*scale)/2),y:Math.max(24,(h-height*scale)/2),scale};apply();
+  const raw=Math.min(1,(w-48)/Math.max(1,width),(h-48)/Math.max(1,height));
+  const scale=Math.max(minScale,raw);
+  const main=tree.length?nodes.get(tree[0].id||'0'):null;
+  const x=width*scale<=w-48?(w-width*scale)/2:24;
+  const y=height*scale<=h-48?(h-height*scale)/2:(main?h/2-(main.y+main.h/2)*scale:24);
+  camera={x,y,scale};clampCamera();apply();
  };
  function update(next){
   if(closed)return;tree=next;const alive=new Set(),lines=new Set();width=0;
@@ -29,7 +66,15 @@ export function createMindmap(document,{expandedDepth=1}={}){
    const id=n.id||path;alive.add(id);let item=nodes.get(id);
    if(!item){
     const label=el(document,'span',{class:'pk-ai-node-label'}),toggle=el(document,'span',{class:'pk-ai-node-toggle','aria-hidden':'true'});
-    const node=button(document,'',()=>{if(!item.children.length)return;expanded.set(id,node.getAttribute('aria-expanded')!=='true');update(tree);},'pk-ai-node');
+    const node=button(document,'',()=>{
+     if(!item.children.length)return;
+     const prevX=item.x,prevY=item.y;
+     expanded.set(id,node.getAttribute('aria-expanded')!=='true');
+     update(tree);
+     if(Number.isFinite(prevX)&&Number.isFinite(prevY)&&Number.isFinite(item.x)&&Number.isFinite(item.y)){
+      camera.x-=(item.x-prevX)*camera.scale;camera.y-=(item.y-prevY)*camera.scale;clampCamera();apply();
+     }
+    },'pk-ai-node');
     node.dataset.nodeId=id;node.append(label,toggle);layer.append(node);item={node,labelNode:label,toggle,children:[]};nodes.set(id,item);
    }
    const children=n.children||[],level=id.split('.').length-1,open=expanded.has(id)?expanded.get(id):level<expandedDepth;
@@ -72,18 +117,20 @@ export function createMindmap(document,{expandedDepth=1}={}){
   svg.setAttribute('width',String(width));svg.setAttribute('height',String(height));Object.assign(layer.style,{width:width+'px',height:height+'px'});
   if(first&&tree.length&&(!tree[0].id||!tree[0].id.includes('.'))&&root.clientHeight>0){
    const main=nodes.get(tree[0].id||'0');first=false;camera={x:Math.max(24,((root.clientWidth||640)-width)/2),y:(root.clientHeight||280)/2-main.y-main.h/2,scale:1};
-  }apply();
+  }else if(!first)clampCamera();
+  apply();
  }
  const pointerDown=e=>{if(e.button!==0||e.target.closest('button'))return;first=false;drag={id:e.pointerId,x:e.clientX,y:e.clientY,cx:camera.x,cy:camera.y};root.setPointerCapture?.(e.pointerId);};
- const pointerMove=e=>{if(!drag||drag.id!==e.pointerId)return;camera.x=drag.cx+e.clientX-drag.x;camera.y=drag.cy+e.clientY-drag.y;apply();};
+ const pointerMove=e=>{if(!drag||drag.id!==e.pointerId)return;camera.x=drag.cx+e.clientX-drag.x;camera.y=drag.cy+e.clientY-drag.y;clampCamera();apply();};
  const pointerUp=e=>{if(drag?.id===e.pointerId)drag=null;};
- const zoom=delta=>{first=false;const scale=Math.max(.01,Math.min(2.5,camera.scale+delta)),x=(root.clientWidth||640)/2,y=(root.clientHeight||280)/2;camera={x:x-(x-camera.x)*scale/camera.scale,y:y-(y-camera.y)*scale/camera.scale,scale};apply();};
- const wheel=e=>{if(closed)return;e.preventDefault();e.stopPropagation();if(e.ctrlKey||e.metaKey){if(e.deltaY)zoom(e.deltaY<0?.1:-.1);return;}first=false;const unit=e.deltaMode===1?16:e.deltaMode===2?(root.clientHeight||280):1;camera.x-=e.deltaX*unit;camera.y-=e.deltaY*unit;apply();};
- const key=e=>{if(e.target!==root)return;const delta={ArrowLeft:[30,0],ArrowRight:[-30,0],ArrowUp:[0,30],ArrowDown:[0,-30]}[e.key];if(delta){e.preventDefault();first=false;camera.x+=delta[0];camera.y+=delta[1];apply();}};
- root.addEventListener('pointerdown',pointerDown);root.addEventListener('pointermove',pointerMove);root.addEventListener('pointerup',pointerUp);root.addEventListener('pointercancel',pointerUp);root.addEventListener('wheel',wheel,{passive:false});root.addEventListener('keydown',key);
+ const zoom=(delta,origin)=>{first=false;const scale=Math.max(minScale,Math.min(2.5,camera.scale+delta)),rect=origin&&root.getBoundingClientRect?root.getBoundingClientRect():null,x=rect&&rect.width>0?origin.x-rect.left:(root.clientWidth||640)/2,y=rect&&rect.height>0?origin.y-rect.top:(root.clientHeight||280)/2;camera={x:x-(x-camera.x)*scale/camera.scale,y:y-(y-camera.y)*scale/camera.scale,scale};clampCamera();apply();};
+ const wheel=e=>{if(closed)return;e.preventDefault();e.stopPropagation();if(e.ctrlKey||e.metaKey){if(e.deltaY)zoom(e.deltaY<0?.1:-.1,{x:e.clientX,y:e.clientY});return;}first=false;const unit=e.deltaMode===1?16:e.deltaMode===2?(root.clientHeight||280):1;camera.x-=e.deltaX*unit;camera.y-=e.deltaY*unit;clampCamera();apply();};
+ const key=e=>{if(e.target!==root)return;const delta={ArrowLeft:[30,0],ArrowRight:[-30,0],ArrowUp:[0,30],ArrowDown:[0,-30]}[e.key];if(delta){e.preventDefault();first=false;camera.x+=delta[0];camera.y+=delta[1];clampCamera();apply();}};
+ const onResize=()=>{if(!closed&&!first){clampCamera();apply();}};
+ root.addEventListener('pointerdown',pointerDown);root.addEventListener('pointermove',pointerMove);root.addEventListener('pointerup',pointerUp);root.addEventListener('pointercancel',pointerUp);root.addEventListener('wheel',wheel,{passive:false});root.addEventListener('keydown',key);document.defaultView?.addEventListener('resize',onResize);
  function localize(){
   root.setAttribute('aria-label',t('思维导图：双指滑动或拖动平移，捏合或 Ctrl 加滚轮缩放'));
   for(const item of nodes.values())if(item.children.length)item.node.setAttribute('aria-label',`${item.label}，${item.node.getAttribute('aria-expanded')==='true'?t('收起'):t('展开')} ${item.children.length}${t(' 个子主题')}`);
  }
- return {root,update,zoom,fit,localize,snapshot:()=>({...camera}),destroy(){closed=true;root.remove();nodes.clear();edges.clear();expanded.clear();tree=[];}};
+ return {root,update,zoom,fit,localize,snapshot:()=>({...camera}),destroy(){closed=true;document.defaultView?.removeEventListener('resize',onResize);root.remove();nodes.clear();edges.clear();expanded.clear();tree=[];}};
 }

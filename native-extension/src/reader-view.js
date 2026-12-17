@@ -151,7 +151,7 @@ export function mountStyle() {
       html[data-${NS}] [data-testid="sidebarColumn"] { display: none !important; }
       html[data-${NS}] header[role="banner"]:not(#${PANE_ID} header) { display: none !important; }
       html[data-${NS}] [data-testid="primaryColumn"] { width: 100vw !important; max-width: 100vw !important; }
-      html[data-${NS}] [data-testid="cellInnerDiv"] { margin-left: 52vw !important; width: 48vw !important; }
+      html[data-${NS}] [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] { margin-left: 52vw !important; width: 48vw !important; }
     `;
   document.head.appendChild(style);
   document.documentElement.setAttribute(`data-${NS}`, "on");

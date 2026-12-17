@@ -27,8 +27,9 @@
 // preventDefault and never intercepts navigation (X's router stays authoritative).
 
 import {
-  NS, ROUTE_POLL_ACTIVE_MS, ROUTE_POLL_IDLE_MS, statusIdFromPath, isDetailPath
+  NS, ROUTE_POLL_ACTIVE_MS, ROUTE_POLL_IDLE_MS, statusIdFromPath, isDetailPath, isPhotoOverlayPath
 } from "./constants.js";
+import { isRouteKeepingFocus } from "./focal-extractor.js";
 import {
   NAV_API, recordNav, syncTrailFromLocation,
   markPendingTraverse, consumePendingTraverse
@@ -66,7 +67,13 @@ export function checkRoute() {
   // (observed Chromium isolated-world behavior) it is the only thing keeping
   // the close-decision trail alive. Popstate marks the traverse flag first.
   syncTrailFromLocation(consumePendingTraverse());
-  const id = statusIdFromPath();
+  const rawId = statusIdFromPath();
+  // Temporary photo overlays (/status/<id>/photo/<n>) from either the focal post
+  // or a comment keep the current reading session intact while the focal cell
+  // stays mounted; direct visits/refreshes to a photo URL remain dormant.
+  const id = isPhotoOverlayPath()
+    ? (activeStatusId && isRouteKeepingFocus(activeStatusId) ? activeStatusId : null)
+    : rawId;
   if (id !== activeStatusId) {
     lastRouteChangeAt = performance.now(); // when the route change was OBSERVED
     diagnostics.recordRouteChange(lastRouteChangeAt);
@@ -126,7 +133,7 @@ function routeTick() {
 }
 
 function scheduleRouteTick() {
-  routeTimer = setTimeout(routeTick, isDetailPath() || paneMounted() ? ROUTE_POLL_ACTIVE_MS : ROUTE_POLL_IDLE_MS);
+  routeTimer = setTimeout(routeTick, isDetailPath() || Boolean(activeStatusId) || paneMounted() ? ROUTE_POLL_ACTIVE_MS : ROUTE_POLL_IDLE_MS);
 }
 
 // Capture-phase click handling, registered in EVERY configuration:

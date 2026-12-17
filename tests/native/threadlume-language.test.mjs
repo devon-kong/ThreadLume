@@ -24,7 +24,7 @@ test('English settings expose onboarding without retired services without probin
  }finally{w.close();}
 });
 
-for(const initial of ['success','loading','streaming','extracting'])test(`settings output-language notification replaces ${initial} output once, cancels old ownership and rejects stale results`,async()=>{
+for(const initial of ['success','loading','streaming','stopped','extracting'])test(`cross-tab output-language notification preserves ${initial} tab without auto-generating; explicit local switch still replaces output`,async()=>{
  const {build}=await import('esbuild');
  const bundle=(await build({stdin:{contents:'import {initAIReader} from "./native-extension/src/ai/controller.js";initAIReader();',resolveDir:process.cwd()},bundle:true,write:false,format:'iife'})).outputFiles[0].text;
  const w=new JSDOM('<html data-peek-lad="on" data-peek-lad-state="active"><body><div data-testid="primaryColumn"><div data-testid="cellInnerDiv"><article><a href="/a/status/123"><time>now</time></a><div data-testid="tweetText">'+('source '.repeat(200))+'</div></article></div></div></body></html>',{url:'https://x.com/a/status/123',runScripts:'dangerously',pretendToBeVisual:true}).window;
@@ -35,10 +35,15 @@ for(const initial of ['success','loading','streaming','extracting'])test(`settin
  try{w.eval(bundle);if(initial==='extracting'){await new Promise(r=>setTimeout(r,100));assert.equal(w.document.querySelector('#peek-ai-card'),null);prefs={...prefs,outputLanguage:'zh-CN'};notify({action:'stateChanged',preferences:prefs,connectionChanged:false});await until(()=>pending.length===1);assert.equal(pending[0].m.outputLanguage,'zh-CN');assert.equal(w.document.querySelector('#pk-ai-language').getAttribute('aria-label'),'Output language: Simplified Chinese');return;}await until(()=>pending.length===1);const old=pending[0];
  if(initial==='success'){old.resolve({ok:true,value:{text:'Old English result',highlights:[]}});await until(()=>w.document.body.textContent.includes('Old English result'));}
  if(initial==='streaming'){notify({action:'generationProgress',mode:'article',outputLanguage:'en',instance:old.m.instance,connectionId:'same',requestId:old.m.requestId,sequence:1,stage:'partial',text:'Old partial result'});await until(()=>w.document.body.textContent.includes('Old partial result'));}
- prefs={...prefs,outputLanguage:'zh-CN'};notify({action:'stateChanged',preferences:prefs,connectionChanged:false});await until(()=>pending.length===2);
- assert.equal(pending[1].m.outputLanguage,'zh-CN');assert.notEqual(pending[1].m.instance,old.m.instance);assert.ok(calls.some(m=>m.action==='cancel'&&m.instance===old.m.instance));assert.equal(w.document.querySelector('#pk-ai-language').getAttribute('aria-label'),'Output language: Simplified Chinese');assert.equal(w.document.body.textContent.includes('Old English result'),false);
+ if(initial==='stopped'){w.document.getElementById('pk-ai-stop').click();await until(()=>w.document.querySelector('.pk-ai-toolbar [role=status]').textContent.includes('Stopped'));}
+ prefs={...prefs,outputLanguage:'zh-CN'};notify({action:'stateChanged',preferences:prefs,connectionChanged:false});w.dispatchEvent(new w.Event('focus'));await new Promise(r=>setTimeout(r,40));
+ assert.equal(pending.length,1);assert.equal(w.document.querySelector('#pk-ai-language').getAttribute('aria-label'),'Output language: English');
+ if(initial==='success')assert.equal(w.document.body.textContent.includes('Old English result'),true);
+ if(initial==='stopped')assert.ok(w.document.querySelector('.pk-ai-toolbar [role=status]').textContent.includes('Stopped'));
+ w.document.getElementById('pk-ai-language').click();w.document.getElementById('pk-ai-language-zh-CN').click();await until(()=>pending.length===2);
+ assert.equal(pending[1].m.outputLanguage,'zh-CN');assert.notEqual(pending[1].m.instance,old.m.instance);assert.ok(calls.some(m=>m.action==='cancel'&&m.instance===old.m.instance));assert.ok(calls.some(m=>m.action==='setOutputLanguage'&&m.outputLanguage==='zh-CN'));assert.equal(w.document.querySelector('#pk-ai-language').getAttribute('aria-label'),'Output language: Simplified Chinese');assert.equal(w.document.body.textContent.includes('Old English result'),false);
  old.resolve({ok:true,value:{text:'STALE',highlights:[]}});pending[1].resolve({ok:true,value:{text:'新的中文结果',highlights:[]}});await until(()=>w.document.body.textContent.includes('新的中文结果'));assert.equal(w.document.body.textContent.includes('STALE'),false);
- prefs={...prefs,uiLanguage:'zh-CN'};notify({action:'stateChanged',preferences:prefs,connectionChanged:false});w.dispatchEvent(new w.Event('focus'));await new Promise(r=>setTimeout(r,40));assert.equal(pending.length,2);assert.equal(calls.some(m=>m.action==='setOutputLanguage'),false);
+ prefs={...prefs,uiLanguage:'zh-CN'};notify({action:'stateChanged',preferences:prefs,connectionChanged:false});w.dispatchEvent(new w.Event('focus'));await new Promise(r=>setTimeout(r,40));assert.equal(pending.length,2);
  }finally{w.close();}
 });
 
